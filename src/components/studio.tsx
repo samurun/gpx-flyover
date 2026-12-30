@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  CircleHelp,
   ArrowDown,
   ArrowUp,
   Download,
@@ -13,8 +14,10 @@ import {
   Upload,
   X,
 } from "lucide-react";
+import { Tabs } from "radix-ui";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { flushSync } from "react-dom";
+import { AppLogo } from "@/components/app-logo";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -28,6 +31,11 @@ import { FRAMES, MAP_STYLES } from "@/lib/look";
 import { track } from "@/lib/stats";
 import { unzipTracks } from "@/lib/zip";
 
+// screenshots in public/guide, by app and step index: [file, width, height]
+const SHOTS: Record<string, Record<number, [string, number, number]>> = {
+  Strava: { 4: ["strava-map", 350, 46], 5: ["strava-menu", 324, 176] },
+  Garmin: { 4: ["garmin-menu", 204, 294] },
+};
 const FIELDS = ["kicker", "title", "motto", "place"] as const;
 
 /** Text that comes from the route files, so it has a toggle but no input. */
@@ -85,6 +93,7 @@ export default function Studio() {
   const days = useMemo(() => groups.map(mergeDay), [groups]);
   const editor = useRef<HTMLDivElement>(null);
   const picker = useRef<HTMLInputElement>(null);
+  const guide = useRef<HTMLDialogElement>(null);
   const hero = useRef<HTMLVideoElement>(null);
   /** holds the previous look on top of the preview while the next one loads */
   const veil = useRef<HTMLCanvasElement>(null);
@@ -629,6 +638,74 @@ export default function Studio() {
                   }}
                 />
               </label>
+
+              <Button variant="ghost" className={LINK} onClick={() => guide.current?.showModal()}>
+                <CircleHelp aria-hidden />
+                {t.guideOpen}
+              </Button>
+              <dialog
+                ref={guide}
+                aria-labelledby="guide-title"
+                // a click on the backdrop lands on the dialog itself, not on its content
+                onClick={(e) => e.target === e.currentTarget && e.currentTarget.close()}
+                className="m-auto max-h-[85dvh] w-[calc(100%-2rem)] max-w-md rounded-2xl bg-background text-foreground backdrop:bg-black/60"
+              >
+                <div className="space-y-4 p-5 text-sm">
+                  <h3 id="guide-title" className="text-lg font-semibold">
+                    {t.guideTitle}
+                  </h3>
+                  <Tabs.Root defaultValue={t.guide[0][0]}>
+                    <Tabs.List aria-label={t.guideTitle} className="flex rounded-full bg-secondary p-0.5">
+                      {t.guide.map(([app]) => (
+                        <Tabs.Trigger
+                          key={app}
+                          value={app}
+                          className="flex min-h-9 flex-auto cursor-pointer items-center whitespace-nowrap px-2 justify-center gap-1.5 rounded-full transition-colors data-[state=active]:bg-background data-[state=active]:font-semibold data-[state=active]:shadow-sm"
+                        >
+                          <AppLogo app={app} />
+                          {app}
+                        </Tabs.Trigger>
+                      ))}
+                    </Tabs.List>
+                    {t.guide.map(([app, steps]) => (
+                      <Tabs.Content key={app} value={app} className="pt-3">
+                        <ol className="list-decimal space-y-2 pl-5">
+                          {steps.map((step, i) => {
+                            const shot = SHOTS[app]?.[i];
+                            return (
+                              <li key={step}>
+                                {step}
+                                {shot && (
+                                  // eslint-disable-next-line @next/next/no-img-element
+                                  <img
+                                    src={`/guide/${shot[0]}.png`}
+                                    alt=""
+                                    width={shot[1]}
+                                    height={shot[2]}
+                                    loading="lazy"
+                                    className="mt-2 h-auto max-w-full rounded-lg border"
+                                  />
+                                )}
+                              </li>
+                            );
+                          })}
+                        </ol>
+                      </Tabs.Content>
+                    ))}
+                  </Tabs.Root>
+                  <div className="space-y-2 border-t pt-4">
+                    <p className="font-semibold">{t.guideNextTitle}</p>
+                    <ol className="list-decimal space-y-2 pl-5">
+                      {t.guideNext.map((step) => (
+                        <li key={step}>{step}</li>
+                      ))}
+                    </ol>
+                  </div>
+                  <Button className="w-full" onClick={() => guide.current?.close()}>
+                    {t.close}
+                  </Button>
+                </div>
+              </dialog>
 
               {error && (
                 <p role="alert" className="rounded-md border border-destructive/40 bg-destructive/10 p-3 text-sm text-destructive">
