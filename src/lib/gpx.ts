@@ -1,4 +1,5 @@
 import { readFit } from "./fit";
+import { UserError } from "./i18n";
 
 export type Point = {
   lat: number;
@@ -7,10 +8,14 @@ export type Point = {
   time: number | null;
   /** metres from the start of the day */
   dist: number;
+  /** first point of another recording within the same day */
+  start?: boolean;
 };
 
 export type Day = {
   name: string;
+  /** who the route data belongs to, when the file says so */
+  credit?: string;
   date: number | null;
   points: Point[];
   distance: number;
@@ -31,7 +36,7 @@ type Raw = { lat: number; lon: number; ele: number | null; time: number | null }
 
 export function parseGpx(xml: string, fileName: string): Day {
   const doc = new DOMParser().parseFromString(xml, "application/xml");
-  if (doc.querySelector("parsererror")) throw new Error(`${fileName}: ไฟล์ GPX ไม่ถูกต้อง`);
+  if (doc.querySelector("parsererror")) throw new UserError("gpxBad", fileName);
   const raw: Raw[] = [];
   for (const el of Array.from(doc.getElementsByTagName("trkpt"))) {
     const lat = Number(el.getAttribute("lat"));
@@ -39,10 +44,12 @@ export function parseGpx(xml: string, fileName: string): Day {
     if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
     const ele = el.getElementsByTagName("ele")[0]?.textContent;
     const time = el.getElementsByTagName("time")[0]?.textContent;
-    raw.push({ lat, lon, ele: ele ? Number(ele) : null, time: time ? Date.parse(time) : null });
+    const parsed = time ? Date.parse(time) : NaN;
+    raw.push({ lat, lon, ele: ele ? Number(ele) : null, time: Number.isFinite(parsed) ? parsed : null });
   }
-  if (raw.length < 2) throw new Error(`${fileName}: ไม่พบเส้นทาง (trkpt)`);
-  return buildDay(raw, fileName);
+  if (raw.length < 2) throw new UserError("gpxEmpty", fileName);
+  const credit = doc.querySelector("metadata > copyright")?.getAttribute("author") ?? undefined;
+  return { ...buildDay(raw, fileName), credit };
 }
 
 export function parseFit(buffer: ArrayBuffer, fileName: string): Day {
@@ -50,9 +57,9 @@ export function parseFit(buffer: ArrayBuffer, fileName: string): Day {
   try {
     raw = readFit(buffer);
   } catch {
-    throw new Error(`${fileName}: ไฟล์ FIT ไม่ถูกต้อง`);
+    throw new UserError("fitBad", fileName);
   }
-  if (raw.length < 2) throw new Error(`${fileName}: ไม่พบพิกัด GPS ในไฟล์ FIT`);
+  if (raw.length < 2) throw new UserError("fitEmpty", fileName);
   return buildDay(raw, fileName);
 }
 

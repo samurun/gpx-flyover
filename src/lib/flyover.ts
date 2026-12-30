@@ -1,5 +1,7 @@
 import * as maplibregl from "maplibre-gl";
 import type { Day, Point } from "./gpx";
+import { DEFAULT_LAYOUT, type Group, type Layout } from "./layout";
+import { MAP_STYLES, type Frame, type MapStyle } from "./look";
 
 export const WIDTH = 1080;
 export const HEIGHT = 1920;
@@ -13,12 +15,38 @@ const OUTRO = 3;
 const END = 4.5;
 const RECAP = 3;
 
+type Rect = { x: number; y: number; w: number; h: number; radius: number };
+/**
+ * Where the map shows in the video. `from` is the corner of the rendered map that is copied there,
+ * which decides where the route and the hiker land. `overview` and `day` are camera paddings for the
+ * 360x640 map container; only their sum matters, as it sets how far out the camera zooms.
+ */
+const FRAME_AREAS: Record<Frame, { rect: Rect; from: { x: number; y: number }; overview: [number, number]; day: [number, number] }> = {
+  full: { rect: { x: 0, y: 0, w: WIDTH, h: HEIGHT, radius: 0 }, from: { x: 0, y: 0 }, overview: [190, 200], day: [190, 250] },
+  split: { rect: { x: 0, y: 0, w: WIDTH, h: 1190, radius: 0 }, from: { x: 0, y: 110 }, overview: [300, 142], day: [300, 142] },
+  card: { rect: { x: 60, y: 630, w: 960, h: 560, radius: 40 }, from: { x: 60, y: 680 }, overview: [240, 240], day: [240, 240] },
+};
+
 export type Settings = {
   kicker: string;
   title: string;
   motto: string;
   place: string;
   lang: "th" | "en";
+};
+
+/** Area covered by a text group in the last drawn frame. */
+export type Box = {
+  id: string;
+  group: Group;
+  /** how far the group was actually moved from its designed place */
+  offset: { x: number; y: number };
+  /** hidden or empty, so nothing is drawn there */
+  blank: boolean;
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
 };
 
 type Camera = { lng: number; lat: number; zoom: number; bearing: number; pitch: number };
@@ -42,14 +70,12 @@ export function createMap(container: HTMLElement) {
     style: {
       version: 8,
       sources: {
-        satellite: {
-          type: "raster",
-          tiles: [
-            "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
-          ],
-          tileSize: 192,
-          maxzoom: 17,
-        },
+        ...Object.fromEntries(
+          MAP_STYLES.map((s) => [
+            s.id,
+            { type: "raster" as const, tiles: [s.tiles], tileSize: 192, maxzoom: s.maxzoom },
+          ]),
+        ),
         dem: {
           type: "raster-dem",
           tiles: ["https://elevation-tiles-prod.s3.amazonaws.com/terrarium/{z}/{x}/{y}.png"],
@@ -61,7 +87,13 @@ export function createMap(container: HTMLElement) {
         walked: { type: "geojson", data: empty() },
       },
       layers: [
-        { id: "satellite", type: "raster", source: "satellite" },
+        // a hidden layer loads no tiles
+        ...MAP_STYLES.map((s) => ({
+          id: s.id,
+          type: "raster" as const,
+          source: s.id,
+          layout: { visibility: s.id === "satellite" ? ("visible" as const) : ("none" as const) },
+        })),
         {
           id: "route",
           type: "line",
@@ -90,11 +122,11 @@ export function createMap(container: HTMLElement) {
 }
 
 /** Tilted north-up view that shows every point, `bottom` leaves room for text. */
-function fitCamera(map: maplibregl.Map, points: Point[], bottom: number): Camera {
+function fitCamera(map: maplibregl.Map, points: Point[], [top, bottom]: [number, number]): Camera {
   const bounds = new maplibregl.LngLatBounds();
   points.forEach((p) => bounds.extend([p.lon, p.lat]));
   // padding is in CSS pixels of the 360x640 map container
-  const fit = map.cameraForBounds(bounds, { padding: { top: 190, bottom, left: 30, right: 30 } });
+  const fit = map.cameraForBounds(bounds, { padding: { top, bottom, left: 30, right: 30 } });
   const center = bounds.getCenter();
   return { lng: center.lng, lat: center.lat, zoom: (fit?.zoom ?? 11) - 0.1, bearing: 0, pitch: 45 };
 }
@@ -104,12 +136,34 @@ function empty(): GeoJSON.FeatureCollection {
 }
 
 function line(points: Point[]): GeoJSON.Feature {
+  const parts: number[][][] = [[]];
+  for (const p of points) {
+    if (p.start && parts[parts.length - 1].length) parts.push([]);
+    parts[parts.length - 1].push([p.lon, p.lat]);
+  }
   return {
     type: "Feature",
     properties: {},
-    geometry: { type: "LineString", coordinates: points.map((p) => [p.lon, p.lat]) },
+    geometry: { type: "MultiLineString", coordinates: parts.filter((part) => part.length > 1) },
   };
 }
+
+/** Time spent recording, leaving out the gaps between files. */
+function recorded(points: Point[]) {
+  let total = 0;
+  let first: number | null = null;
+  points.forEach((p, i) => {
+    if (p.start || i === 0) first = null;
+    first ??= p.time;
+    const ends = i === points.length - 1 || points[i + 1].start;
+    if (ends && first !== null && p.time !== null && p.time > first) total += p.time - first;
+  });
+  return total;
+}
+
+/** Climb between neighbouring points, not counting the jump between two recordings. */
+const climbed = (points: Point[]) =>
+  points.reduce((s, p, i) => (i && !p.start ? s + Math.max(0, p.ele - points[i - 1].ele) : s), 0);
 
 const ease = (t: number) => t * t * (3 - 2 * t);
 const clamp = (t: number) => Math.min(1, Math.max(0, t));
@@ -163,9 +217,32 @@ function chaseCamera(day: Day, dist: number): Camera {
 
 export class Flyover {
   readonly duration: number;
+  /** can change at any time, the next draw uses it */
+  layout: Layout = DEFAULT_LAYOUT;
+  boxes: Box[] = [];
+
+  /** Applies the look. After a new map style, call seek and wait for `settled` before drawing. */
+  setLayout(layout: Layout) {
+    this.layout = layout;
+    if (layout.frame !== this.frame) {
+      this.frame = layout.frame;
+      const area = FRAME_AREAS[layout.frame];
+      this.overview = fitCamera(this.map, this.days.flatMap((d) => d.points), area.overview);
+      this.dayViews = this.days.map((d) => fitCamera(this.map, d.points, area.day));
+    }
+    if (layout.style !== this.style) {
+      this.style = layout.style;
+      for (const s of MAP_STYLES) {
+        this.map.setLayoutProperty(s.id, "visibility", s.id === layout.style ? "visible" : "none");
+      }
+      this.map.setPaintProperty("route", "line-color", MAP_STYLES.find((s) => s.id === layout.style)!.route);
+    }
+  }
   private scenes: Scene[] = [];
-  private overview: Camera;
-  private dayViews: Camera[];
+  private overview!: Camera;
+  private dayViews!: Camera[];
+  private frame?: Frame;
+  private style?: MapStyle;
 
   constructor(
     private map: maplibregl.Map,
@@ -190,8 +267,7 @@ export class Flyover {
     push({ kind: "end", len: END });
     this.duration = at;
 
-    this.overview = fitCamera(map, days.flatMap((d) => d.points), 200);
-    this.dayViews = days.map((d) => fitCamera(map, d.points, 250));
+    this.setLayout(DEFAULT_LAYOUT);
 
     this.source("route").setData({
       type: "FeatureCollection",
@@ -206,6 +282,19 @@ export class Flyover {
   private sceneAt(t: number) {
     const scene = this.scenes.findLast((s) => t >= s.start) ?? this.scenes[0];
     return { scene, u: clamp((t - scene.start) / scene.len) };
+  }
+
+  /** New wording or language, the next draw uses it. */
+  setSettings(settings: Settings) {
+    this.settings = settings;
+  }
+
+  /** A moment where the text group is on screen. */
+  timeFor(group: Group) {
+    const kind =
+      group === "motto" ? "end" : group === "date" || group === "heading" || group === "highlight" || group === "stats" ? "day" : "intro";
+    const scene = this.scenes.find((s) => s.kind === kind)!;
+    return scene.start + Math.min(1, scene.len / 2);
   }
 
   /** Moves the camera and trail to time `t` (seconds). */
@@ -239,7 +328,10 @@ export class Flyover {
     }
     const features = this.days.slice(0, full).map((d) => line(d.points));
     if (partial.length > 1) features.push(line(partial));
-    this.source("walked").setData({ type: "FeatureCollection", features });
+    // gone when the map was just removed to build a new one, a queued frame may still arrive
+    const walked = this.source("walked") as maplibregl.GeoJSONSource | undefined;
+    if (!walked) return;
+    walked.setData({ type: "FeatureCollection", features });
     this.map.jumpTo({
       center: [camera.lng, camera.lat],
       zoom: camera.zoom,
@@ -267,12 +359,51 @@ export class Flyover {
     const { scene, u } = this.sceneAt(t);
     const { lang, kicker, title, motto, place } = this.settings;
     const th = lang === "th";
-    ctx.drawImage(this.map.getCanvas(), 0, 0, WIDTH, HEIGHT);
+    const { rect, from } = FRAME_AREAS[this.layout.frame];
+    // the map canvas may not be exactly video sized, so convert the source rectangle
+    const source = this.map.getCanvas();
+    const ratio = source.width / WIDTH;
+    ctx.fillStyle = "#0b0b0c";
+    ctx.fillRect(0, 0, WIDTH, HEIGHT);
+    ctx.save();
+    ctx.beginPath();
+    ctx.roundRect(rect.x, rect.y, rect.w, rect.h, rect.radius);
+    ctx.clip();
+    ctx.drawImage(
+      source,
+      from.x * ratio,
+      from.y * ratio,
+      rect.w * ratio,
+      rect.h * ratio,
+      rect.x,
+      rect.y,
+      rect.w,
+      rect.h,
+    );
+    if (this.layout.frame !== "card") shade(ctx, 0, 720, 0.7, 0);
+    if (this.layout.frame === "full") shade(ctx, 1150, HEIGHT, 0, 0.85);
+    if (this.layout.frame === "split") shade(ctx, rect.h - 160, rect.h, 0, 1);
+    ctx.restore();
 
-    shade(ctx, 0, 720, 0.7, 0);
-    shade(ctx, 1150, HEIGHT, 0, 0.85);
+    const screen =
+      scene.kind === "intro" ? "intro" : scene.kind === "recap" ? "recap" : "day" in scene ? "day" : "end";
+    this.boxes = [];
 
+    // text is collected first, so a dragged group is kept inside the frame as a whole
+    const queue: {
+      group: Group | null; // null: fixed, cannot be hidden or moved
+      value: string;
+      x: number;
+      y: number;
+      size: number;
+      font: string;
+      alpha: number;
+      color: string;
+      maxWidth: number;
+      half: number;
+    }[] = [];
     const text = (
+      group: Group | null,
       value: string,
       y: number,
       size: number,
@@ -282,16 +413,61 @@ export class Flyover {
       color = "#ffffff",
       maxWidth = WIDTH - 100,
     ) => {
-      ctx.save();
-      ctx.globalAlpha = alpha;
-      ctx.font = `${weight} ${size}px "IBM Plex Sans Thai", sans-serif`;
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-      ctx.shadowColor = "rgba(0,0,0,0.6)";
-      ctx.shadowBlur = 16;
-      ctx.fillStyle = color;
-      ctx.fillText(value, x, y, maxWidth);
-      ctx.restore();
+      const font = `${weight} ${size}px "IBM Plex Sans Thai", sans-serif`;
+      ctx.font = font;
+      const half = value ? Math.min(ctx.measureText(value).width, maxWidth) / 2 : 250;
+      queue.push({ group, value, x, y, size, font, alpha, color, maxWidth, half });
+    };
+    const clampTo = (v: number, min: number, max: number) => Math.min(Math.max(v, min), Math.max(min, max));
+    const paintText = () => {
+      for (const item of queue) {
+        const { group, value, x, y, size } = item;
+        const blank = !value || (!!group && this.layout.hidden.includes(group));
+        if (blank && !group) continue;
+        const id = `${this.layout.frame}.${screen}.${group}`;
+        let offset = { x: 0, y: 0 };
+        const saved = group && this.layout.offsets[id];
+        if (saved) {
+          const all = queue.filter((q) => q.group === group);
+          offset = {
+            x: clampTo(saved.x, -Math.min(...all.map((q) => q.x - q.half)), WIDTH - Math.max(...all.map((q) => q.x + q.half))),
+            y: clampTo(saved.y, -Math.min(...all.map((q) => q.y - q.size * 0.65)), HEIGHT - Math.max(...all.map((q) => q.y + q.size * 0.65))),
+          };
+        }
+        const cx = x + offset.x;
+        const cy = y + offset.y;
+        if (!blank) {
+          ctx.save();
+          ctx.globalAlpha = item.alpha;
+          ctx.font = item.font;
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.shadowColor = "rgba(0,0,0,0.6)";
+          ctx.shadowBlur = 16;
+          ctx.fillStyle = item.color;
+          ctx.fillText(value, cx, cy, item.maxWidth);
+          ctx.restore();
+        }
+        if (!group) continue;
+        const box = {
+          id,
+          group,
+          offset,
+          blank,
+          left: cx - item.half,
+          top: cy - size * 0.65,
+          right: cx + item.half,
+          bottom: cy + size * 0.65,
+        };
+        const same = this.boxes.find((b) => b.id === id);
+        if (same) {
+          same.blank &&= blank;
+          same.left = Math.min(same.left, box.left);
+          same.top = Math.min(same.top, box.top);
+          same.right = Math.max(same.right, box.right);
+          same.bottom = Math.max(same.bottom, box.bottom);
+        } else this.boxes.push(box);
+      }
     };
     const fade = Math.min(1, (u * scene.len) / 0.5);
     const km = (m: number) => `${(m / 1000).toFixed(1)} ${th ? "กม." : "km"}`;
@@ -301,11 +477,11 @@ export class Flyover {
     const totalGain = this.days.reduce((s, d) => s + d.gain, 0);
 
     if (scene.kind === "intro") {
-      text(kicker, 345, 46, 400);
-      text(title, 500, 84, 700);
+      text("kicker", kicker, 345, 46, 400);
+      text("title", title, 500, 84, 700);
       const count = th ? `${this.days.length} วันในป่า` : `${this.days.length} ${this.days.length > 1 ? "days" : "day"} on the trail`;
-      text(`${count} · ${km(totalDistance)}`, 1420, 50);
-      text(place, 1500, 38, 400, 0.85);
+      text("totals", `${count} · ${km(totalDistance)}`, 1420, 50);
+      text("place", place, 1500, 38, 400, 0.85);
     } else if (scene.kind === "fly" || scene.kind === "day") {
       const day = this.days[scene.day];
       const a = scene.kind === "fly" ? fade : 1;
@@ -315,18 +491,14 @@ export class Flyover {
           month: "long",
           year: "numeric",
         }).format(day.date);
-        text(date, 305, 36, 400, a);
+        text("date", date, 305, 36, 400, a);
       }
-      text(dayLabel(scene.day), 445, 104, 700, a);
-      text(this.highlight(scene.day), 570, 40, 400, a);
+      text("heading", dayLabel(scene.day), 445, 104, 700, a);
+      text("highlight", this.highlight(scene.day), 570, 40, 400, a);
       const progress = scene.kind === "day" ? u : 0;
       const i = indexAt(day.points, day.distance * progress);
-      const gained = day.points
-        .slice(1, i + 1)
-        .reduce((s, p, j) => s + Math.max(0, p.ele - day.points[j].ele), 0);
-      const rawGain = day.points
-        .slice(1)
-        .reduce((s, p, j) => s + Math.max(0, p.ele - day.points[j].ele), 0);
+      const gained = climbed(day.points.slice(0, i + 1));
+      const rawGain = climbed(day.points);
       const stats = [
         [th ? "ระยะทาง" : "Distance", km(day.distance * progress)],
         [th ? "ไต่สะสม" : "Elev. gain", metres(rawGain ? (day.gain * gained) / rawGain : 0)],
@@ -334,26 +506,29 @@ export class Flyover {
       ];
       stats.forEach(([label, value], k) => {
         const x = 200 + k * 340;
-        text(label, 1336, 32, 400, 0.8, x, "#ffffff", 320);
-        text(value, 1410, 58, 700, 1, x, "#ffffff", 320);
+        text("stats", label, 1336, 32, 400, 0.8, x, "#ffffff", 320);
+        text("stats", value, 1410, 58, 700, 1, x, "#ffffff", 320);
       });
       const hiker = day.points[i];
       const scale = WIDTH / this.map.getContainer().clientWidth;
       const at = this.map.project([hiker.lon, hiker.lat]);
+      ctx.save();
       ctx.beginPath();
-      ctx.arc(at.x * scale, at.y * scale, 16, 0, Math.PI * 2);
+      ctx.rect(rect.x, rect.y, rect.w, rect.h);
+      ctx.clip();
+      ctx.beginPath();
+      ctx.arc(rect.x - from.x + at.x * scale, rect.y - from.y + at.y * scale, 16, 0, Math.PI * 2);
       ctx.fillStyle = ACTIVE;
       ctx.fill();
       ctx.lineWidth = 6;
       ctx.strokeStyle = "#ffffff";
       ctx.stroke();
+      ctx.restore();
     } else if (scene.kind === "recap") {
       const day = this.days[scene.day];
-      text(th ? `สรุปวันที่ ${scene.day + 1}` : `Day ${scene.day + 1} summary`, 445, 92, 700, fade);
-      text(this.highlight(scene.day), 570, 40, 400, fade);
-      const first = day.points[0].time;
-      const last = day.points[day.points.length - 1].time;
-      const minutes = first && last && last > first ? Math.round((last - first) / 60000) : 0;
+      text("heading", th ? `สรุปวันที่ ${scene.day + 1}` : `Day ${scene.day + 1} summary`, 445, 92, 700, fade);
+      text("highlight", this.highlight(scene.day), 570, 40, 400, fade);
+      const minutes = Math.round(recorded(day.points) / 60000);
       const h = Math.floor(minutes / 60);
       const m = minutes % 60;
       const stats = [
@@ -367,21 +542,24 @@ export class Flyover {
       stats.forEach(([label, value], k) => {
         const x = k % 2 ? 790 : 290;
         const y = k < 2 ? 1240 : 1385;
-        text(label, y, 32, 400, 0.8 * fade, x, "#ffffff", 440);
-        text(value, y + 66, 58, 700, fade, x, "#ffffff", 440);
+        text("stats", label, y, 32, 400, 0.8 * fade, x, "#ffffff", 440);
+        text("stats", value, y + 66, 58, 700, fade, x, "#ffffff", 440);
       });
     } else {
       const a = scene.kind === "outro" ? ease(u) : 1;
-      text(title, 395, 76, 700, a);
-      text(motto, 510, 46, 400, a);
+      text("title", title, 395, 76, 700, a);
+      text("motto", motto, 510, 46, 400, a);
       const count = th ? `${this.days.length} วัน` : `${this.days.length} ${this.days.length > 1 ? "days" : "day"}`;
       const climb = th ? "ไต่" : "climb";
       const line = th
         ? `${km(totalDistance)} · ${climb} ${metres(totalGain)} · ${count}`
         : `${km(totalDistance)} · ${metres(totalGain)} ${climb} · ${count}`;
-      text(line, 1440, 46, 600, a);
+      text("totals", line, 1440, 46, 600, a);
     }
-    text("Imagery © Esri, Maxar, Earthstar Geographics · Terrain: Mapzen", 1530, 22, 400, 0.6);
+    text(null, `${MAP_STYLES.find((s) => s.id === this.layout.style)!.credit} · Terrain: Mapzen`, 1530, 22, 400, 0.6);
+    const owner = this.days.find((d) => d.credit)?.credit;
+    if (owner) text(null, `Route © ${owner}`, 1562, 22, 400, 0.6);
+    paintText();
   }
 
   private highlight(i: number) {
