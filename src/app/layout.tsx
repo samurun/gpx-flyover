@@ -18,7 +18,7 @@ export const metadata: Metadata = {
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
-    <html lang="th" className={cn("dark font-sans antialiased", inter.variable)}>
+    <html lang="th" className={cn("font-sans antialiased", inter.variable)}>
       <body className="min-h-screen">{children}</body>
     </html>
   );

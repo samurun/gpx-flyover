@@ -1,12 +1,14 @@
 // Minimal zip reader for GPX and FIT uploads: stored + deflate entries, no zip64 or encryption.
 
+import { UserError } from "./i18n";
+
 const END_OF_DIRECTORY = 0x06054b50;
 const DIRECTORY_ENTRY = 0x02014b50;
 
 export async function unzipTracks(file: Blob): Promise<{ name: string; data: ArrayBuffer }[]> {
   const buffer = await file.arrayBuffer();
   const view = new DataView(buffer);
-  const bad = () => new Error("อ่านไฟล์ zip ไม่ได้");
+  const bad = () => new UserError("zipBad");
 
   // the end record sits before an optional comment of at most 64 KiB
   let end = buffer.byteLength - 22;
@@ -30,7 +32,7 @@ export async function unzipTracks(file: Blob): Promise<{ name: string; data: Arr
     // skip folders, other files and macOS resource forks
     const name = path.slice(path.lastIndexOf("/") + 1);
     if (!/\.(gpx|fit)$/i.test(name) || name.startsWith("._") || path.startsWith("__MACOSX/")) continue;
-    if (flags & 1) throw new Error("ไม่รองรับ zip ที่ตั้งรหัสผ่าน");
+    if (flags & 1) throw new UserError("zipPassword");
     if (method !== 0 && method !== 8) throw bad();
 
     const start = local + 30 + view.getUint16(local + 26, true) + view.getUint16(local + 28, true);
