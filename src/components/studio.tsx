@@ -513,14 +513,14 @@ export default function Studio() {
       </div>
 
       <footer className="mt-10 border-t pt-4 text-center text-sm text-muted-foreground">
-        สร้างโดย Run ·{" "}
+        สร้างโดย{" "}
         <a
           href="https://github.com/samurun"
           target="_blank"
           rel="noreferrer"
           className="inline-block py-3 underline underline-offset-4 hover:text-foreground"
         >
-          GitHub
+          samurun
         </a>
       </footer>
     </main>
