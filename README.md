@@ -19,6 +19,7 @@
 ## จุดเทคนิค
 
 - ทำงานในเบราว์เซอร์ ไฟล์เส้นทางไม่ถูกอัปโหลดไป server (เบราว์เซอร์จะโหลดภาพดาวเทียมของพื้นที่รอบเส้นทางจาก Esri และ AWS)
+- นับจำนวนคนเข้าและจำนวนครั้งที่ export ผ่าน Google Tag Manager (โหลดเฉพาะ production)
 - อ่าน FIT ([src/lib/fit.ts](src/lib/fit.ts)) และ zip ([src/lib/zip.ts](src/lib/zip.ts)) ด้วยโค้ดที่เขียนเอง
 - เรนเดอร์ MP4 ทีละเฟรม ([src/lib/export.ts](src/lib/export.ts)) เครื่องช้าใช้เวลานานขึ้นแต่เฟรมไม่ตก
 - หาทิศกล้องจากค่าเฉลี่ยของเส้นทาง เพื่อไม่ให้ภาพสั่น ([src/lib/flyover.ts](src/lib/flyover.ts))
