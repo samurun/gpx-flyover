@@ -25,6 +25,7 @@ import { parseFit, parseGpx } from "@/lib/gpx";
 import { describeError, readLang, subscribeLang, TEXT, UserError, writeLang, type Lang } from "@/lib/i18n";
 import { DEFAULT_LAYOUT, GROUPS, readLayout, subscribeLayout, writeLayout, type Group, type Offset } from "@/lib/layout";
 import { FRAMES, MAP_STYLES } from "@/lib/look";
+import { track } from "@/lib/stats";
 import { unzipTracks } from "@/lib/zip";
 
 const FIELDS = ["kicker", "title", "motto", "place"] as const;
@@ -489,7 +490,10 @@ export default function Studio() {
     try {
       const { exportMp4 } = await import("@/lib/export");
       const blob = await exportMp4(ready, canvas.current, setProgress, abort.current.signal);
-      if (blob) setVideo(URL.createObjectURL(blob));
+      if (blob) {
+        setVideo(URL.createObjectURL(blob));
+        track("export");
+      }
     } catch (e) {
       setRenderError(e as Error);
     } finally {
