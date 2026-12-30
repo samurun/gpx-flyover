@@ -10,7 +10,7 @@ import { cn } from "@/lib/utils";
 
 const inter = Inter({ subsets: ["latin"], variable: "--font-inter" });
 // production only, so local and preview runs do not show up in the stats
-const gtmId = process.env.VERCEL_ENV === "production" ? "GTM-PBFVSKK8" : null;
+const gtmId = process.env.VERCEL_ENV === "production" ? "GTM-KSGDP6BP" : null;
 
 export const metadata: Metadata = {
   title: "GPX Flyover",
