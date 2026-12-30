@@ -32,6 +32,17 @@ const FIELDS = [
   ["place", "สถานที่", "อำเภอ จังหวัด"],
 ] as const;
 
+/** An invented route in public/sample, so visitors can try the app without their own files. */
+const SAMPLE_FILES = ["day-1.gpx", "day-2.gpx"];
+const SAMPLE_TEXT = {
+  kicker: "เส้นทางสมมติสำหรับทดลอง",
+  title: "ทริปตัวอย่าง",
+  motto: "เดินป่าอย่างยั่งยืน",
+  place: "ภูกระดึง จังหวัดเลย",
+};
+
+type Source = { name: string; data: ArrayBuffer };
+
 const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 
 export default function Studio() {
@@ -57,29 +68,63 @@ export default function Studio() {
   const canvas = useRef<HTMLCanvasElement>(null);
   const abort = useRef<AbortController | null>(null);
 
-  async function load(files: FileList | null) {
-    if (!files?.length) return;
+  async function load(read: () => Promise<Source[]>, sample = false) {
     setReading(true);
     setError("");
     try {
-      const sources = await Promise.all(
-        Array.from(files).map(async (f) => {
-          if (!/\.zip$/i.test(f.name)) return [{ name: f.name, data: await f.arrayBuffer() }];
-          const entries = await unzipTracks(f);
-          if (!entries.length) throw new Error(`${f.name}: ไม่พบไฟล์ GPX หรือ FIT ใน zip`);
-          return entries;
-        }),
-      );
-      const parsed = sources.flat().map(({ name, data }) =>
+      const parsed = (await read()).map(({ name, data }) =>
         /\.fit$/i.test(name) ? parseFit(data, name) : parseGpx(new TextDecoder().decode(data), name),
       );
       parsed.sort((a, b) => (a.date ?? 0) - (b.date ?? 0) || a.name.localeCompare(b.name));
+      fillText(sample);
       setDays(parsed);
     } catch (e) {
       setError((e as Error).message);
     } finally {
       setReading(false);
     }
+  }
+
+  /** The sample fills empty fields; its text is taken out again when real files are loaded. */
+  function fillText(sample: boolean) {
+    let changed = false;
+    for (const [name] of FIELDS) {
+      const input = form.current!.elements.namedItem(name) as HTMLInputElement;
+      const next = sample ? input.value || SAMPLE_TEXT[name] : input.value === SAMPLE_TEXT[name] ? "" : input.value;
+      changed ||= next !== input.value;
+      input.value = next;
+    }
+    if (changed) setSettings(Object.fromEntries(new FormData(form.current!)) as unknown as Settings);
+  }
+
+  function loadFiles(files: FileList | null) {
+    if (!files?.length) return;
+    const picked = Array.from(files);
+    return load(async () => {
+      const sources = await Promise.all(
+        picked.map(async (f) => {
+          if (!/\.zip$/i.test(f.name)) return [{ name: f.name, data: await f.arrayBuffer() }];
+          const entries = await unzipTracks(f);
+          if (!entries.length) throw new Error(`${f.name}: ไม่พบไฟล์ GPX หรือ FIT ใน zip`);
+          return entries;
+        }),
+      );
+      return sources.flat();
+    });
+  }
+
+  function loadSample() {
+    return load(
+      () =>
+        Promise.all(
+          SAMPLE_FILES.map(async (name) => {
+            const res = await fetch(`/sample/${name}`);
+            if (!res.ok) throw new Error("โหลดเส้นทางตัวอย่างไม่สำเร็จ");
+            return { name, data: await res.arrayBuffer() };
+          }),
+        ),
+      true,
+    );
   }
 
   function move(from: number, to: number) {
@@ -214,7 +259,7 @@ export default function Studio() {
                 onDrop={(e) => {
                   e.preventDefault();
                   setDragging(false);
-                  if (!busy) void load(e.dataTransfer.files);
+                  if (!busy) void loadFiles(e.dataTransfer.files);
                 }}
                 className={`flex cursor-pointer flex-col items-center gap-2 rounded-lg border-2 border-dashed px-4 text-center transition-colors duration-200 hover:border-ring hover:bg-accent/50 has-focus-visible:border-ring has-focus-visible:ring-[3px] has-focus-visible:ring-ring/50 has-disabled:pointer-events-none has-disabled:opacity-50 ${days.length ? "py-4" : "py-10"} ${dragging ? "border-ring bg-accent" : "border-input"}`}
               >
@@ -235,11 +280,18 @@ export default function Studio() {
                   disabled={busy || reading}
                   onChange={async (e) => {
                     const input = e.currentTarget;
-                    await load(input.files);
+                    await loadFiles(input.files);
                     input.value = ""; // so the same files can be picked again
                   }}
                 />
               </label>
+
+              {!days.length && (
+                <Button variant="outline" className="h-11 w-full" disabled={reading} onClick={loadSample}>
+                  <Play aria-hidden />
+                  ยังไม่มีไฟล์? ลองด้วยเส้นทางตัวอย่าง
+                </Button>
+              )}
 
               {error && (
                 <p role="alert" className="rounded-md border border-destructive/40 bg-destructive/10 p-3 text-sm text-destructive">
@@ -459,6 +511,18 @@ export default function Studio() {
           )}
         </section>
       </div>
+
+      <footer className="mt-10 border-t pt-4 text-center text-sm text-muted-foreground">
+        สร้างโดย Run ·{" "}
+        <a
+          href="https://github.com/samurun"
+          target="_blank"
+          rel="noreferrer"
+          className="inline-block py-3 underline underline-offset-4 hover:text-foreground"
+        >
+          GitHub
+        </a>
+      </footer>
     </main>
   );
 }
